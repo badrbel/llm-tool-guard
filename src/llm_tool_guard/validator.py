@@ -1,0 +1,346 @@
+"""Lightweight JSON Schema validator, safe type coercer, and LLM repair-prompt builder."""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    """A single schema violation at a JSONPath-like location."""
+
+    path: str
+    message: str
+    expected: str | None = None
+    received: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "message": self.message,
+            "expected": self.expected,
+            "received": self.received,
+        }
+
+
+@dataclass
+class ValidationResult:
+    """Structured outcome of validating (and optionally coercing) tool arguments."""
+
+    valid: bool
+    data: Any
+    issues: list[ValidationIssue] = field(default_factory=list)
+    coercions: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "data": self.data,
+            "issues": [issue.to_dict() for issue in self.issues],
+            "coercions": list(self.coercions),
+        }
+
+
+def _json_type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return type(value).__name__
+
+
+def _matches_type(value: Any, expected: str) -> bool:
+    if expected == "null":
+        return value is None
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "object":
+        return isinstance(value, dict)
+    return True
+
+
+def _try_coerce(value: Any, expected_types: list[str]) -> tuple[bool, Any, str | None]:
+    """Safely coerce common LLM stringified primitives (e.g. '42' -> 42, 'true' -> True)."""
+    if not isinstance(value, str):
+        return False, value, None
+
+    raw = value.strip()
+    if "boolean" in expected_types:
+        lower = raw.lower()
+        if lower == "true":
+            return True, True, "string->boolean"
+        if lower == "false":
+            return True, False, "string->boolean"
+
+    if "integer" in expected_types:
+        if raw and (raw.isdigit() or (raw[0] in "+-" and raw[1:].isdigit())):
+            return True, int(raw), "string->integer"
+
+    if "number" in expected_types:
+        try:
+            num = float(raw)
+            if num == num and num not in (float("inf"), float("-inf")):
+                return True, num, "string->number"
+        except ValueError:
+            pass
+
+    if "null" in expected_types and raw.lower() in ("null", "none"):
+        return True, None, "string->null"
+
+    return False, value, None
+
+
+def _validate_node(
+    value: Any,
+    schema: dict[str, Any],
+    path: str,
+    issues: list[ValidationIssue],
+    coercions: list[str],
+    *,
+    coerce: bool,
+) -> Any:
+    if not isinstance(schema, dict):
+        return value
+
+    # Type check (+ optional safe coercion)
+    if "type" in schema:
+        raw_type = schema["type"]
+        expected_types = [raw_type] if isinstance(raw_type, str) else list(raw_type)
+        if not any(_matches_type(value, t) for t in expected_types):
+            coerced = False
+            if coerce:
+                ok, new_val, note = _try_coerce(value, expected_types)
+                if ok:
+                    value = new_val
+                    coerced = True
+                    coercions.append(f"{path}: {note}")
+            if not coerced:
+                issues.append(
+                    ValidationIssue(
+                        path=path,
+                        message=f"Expected type {' | '.join(expected_types)}, got {_json_type_name(value)}",
+                        expected=" | ".join(expected_types),
+                        received=_json_type_name(value),
+                    )
+                )
+                return value
+
+    # Enum check
+    if "enum" in schema:
+        allowed = schema["enum"]
+        # Strict match so True != 1 and False != 0
+        matched = any(
+            (type(value) is type(opt) and value == opt)
+            or (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and isinstance(opt, (int, float))
+                and not isinstance(opt, bool)
+                and value == opt
+            )
+            for opt in allowed
+        )
+        if not matched:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value!r} is not in allowed enum {allowed!r}",
+                    expected=repr(allowed),
+                    received=repr(value),
+                )
+            )
+
+    # String constraints
+    if isinstance(value, str):
+        min_len = schema.get("minLength")
+        max_len = schema.get("maxLength")
+        if isinstance(min_len, int) and len(value) < min_len:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"String length {len(value)} is shorter than minLength {min_len}",
+                    expected=f"len >= {min_len}",
+                    received=str(len(value)),
+                )
+            )
+        if isinstance(max_len, int) and len(value) > max_len:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"String length {len(value)} exceeds maxLength {max_len}",
+                    expected=f"len <= {max_len}",
+                    received=str(len(value)),
+                )
+            )
+
+    # Numeric constraints
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = schema.get("minimum")
+        maximum = schema.get("maximum")
+        if isinstance(minimum, (int, float)) and value < minimum:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value} is less than minimum {minimum}",
+                    expected=f">= {minimum}",
+                    received=str(value),
+                )
+            )
+        if isinstance(maximum, (int, float)) and value > maximum:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value} exceeds maximum {maximum}",
+                    expected=f"<= {maximum}",
+                    received=str(value),
+                )
+            )
+
+    # Object constraints
+    if isinstance(value, dict):
+        required = schema.get("required") or []
+        for req_key in required:
+            if req_key not in value:
+                issues.append(
+                    ValidationIssue(
+                        path=f"{path}.{req_key}",
+                        message=f"Missing required property '{req_key}'",
+                        expected="present",
+                        received="missing",
+                    )
+                )
+
+        properties = schema.get("properties") or {}
+        additional = schema.get("additionalProperties", True)
+
+        for key in list(value.keys()):
+            child_path = f"{path}.{key}"
+            if key in properties:
+                value[key] = _validate_node(
+                    value[key],
+                    properties[key],
+                    child_path,
+                    issues,
+                    coercions,
+                    coerce=coerce,
+                )
+            elif additional is False:
+                issues.append(
+                    ValidationIssue(
+                        path=child_path,
+                        message=f"Unexpected property '{key}' is not allowed",
+                        expected="declared property",
+                        received=key,
+                    )
+                )
+            elif isinstance(additional, dict):
+                value[key] = _validate_node(
+                    value[key],
+                    additional,
+                    child_path,
+                    issues,
+                    coercions,
+                    coerce=coerce,
+                )
+
+    # Array constraints
+    if isinstance(value, list):
+        min_items = schema.get("minItems")
+        max_items = schema.get("maxItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Array length {len(value)} is less than minItems {min_items}",
+                    expected=f"len >= {min_items}",
+                    received=str(len(value)),
+                )
+            )
+        if isinstance(max_items, int) and len(value) > max_items:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Array length {len(value)} exceeds maxItems {max_items}",
+                    expected=f"len <= {max_items}",
+                    received=str(len(value)),
+                )
+            )
+
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(value):
+                value[idx] = _validate_node(
+                    item,
+                    item_schema,
+                    f"{path}[{idx}]",
+                    issues,
+                    coercions,
+                    coerce=coerce,
+                )
+
+    return value
+
+
+def validate_tool_args(
+    args: Any,
+    schema: dict[str, Any],
+    *,
+    coerce: bool = False,
+) -> ValidationResult:
+    """Validate LLM tool arguments against a JSON Schema subset without mutating input."""
+    cloned = copy.deepcopy(args)
+    issues: list[ValidationIssue] = []
+    coercions: list[str] = []
+    validated = _validate_node(cloned, schema, "$", issues, coercions, coerce=coerce)
+    return ValidationResult(
+        valid=len(issues) == 0,
+        data=validated,
+        issues=issues,
+        coercions=coercions,
+    )
+
+
+def format_repair_prompt(
+    tool_name: str,
+    result: ValidationResult,
+    schema: dict[str, Any] | None = None,
+) -> str:
+    """Build a concise, deterministic retry instruction for an LLM when tool args fail validation."""
+    if result.valid:
+        return ""
+
+    lines = [
+        f"Your previous arguments for tool '{tool_name}' failed schema validation:",
+    ]
+    for issue in result.issues:
+        lines.append(f"- {issue.path}: {issue.message}")
+
+    if schema is not None:
+        lines.append("Required JSON Schema:")
+        lines.append(json.dumps(schema, ensure_ascii=False, sort_keys=True))
+
+    lines.append(
+        "Return ONLY a valid JSON object matching the schema above without extra commentary."
+    )
+    return "\n".join(lines)

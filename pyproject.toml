@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-tool-guard"
+version = "0.1.0"
+description = "Zero-dependency structured output extraction, JSON Schema validation/coercion, and runtime safety guardrails for LLM and MCP tool calls."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Belaidouni Badr Islam" }
+]
+keywords = ["llm", "ai-agents", "mcp", "guardrails", "json-schema", "structured-outputs", "tool-calling"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/badrbel/llm-tool-guard"
+Repository = "https://github.com/badrbel/llm-tool-guard"
+Issues = "https://github.com/badrbel/llm-tool-guard/issues"
+
+[project.scripts]
+llm-tool-guard = "llm_tool_guard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
