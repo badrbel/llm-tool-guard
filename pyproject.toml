@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-tool-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency structured output extraction, JSON Schema validation/coercion, and runtime safety guardrails for LLM and MCP tool calls."
 readme = "README.md"
 license = { text = "MIT" }

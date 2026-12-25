@@ -29,10 +29,8 @@ Production AI agents and Model Context Protocol (MCP) tool pipelines routinely h
 ```python
 from llm_tool_guard import (
     ToolPolicy,
-    extract_first_json,
-    format_repair_prompt,
+    guard_tool_call,
     redact_secrets,
-    validate_tool_args,
 )
 
 raw_llm_output = '''
@@ -51,33 +49,33 @@ schema = {
     "required": ["city", "days"],
     "additionalProperties": False,
     "properties": {
-        "city": {"type": "string", "minLength": 2},
+        "city": {"type": "string", "minLength": 2, "pattern": r"^[A-Za-z\s-]+$"},
         "days": {"type": "integer", "minimum": 1, "maximum": 7},
         "include_hourly": {"type": "boolean"},
+        "units": {"type": "string", "enum": ["metric", "imperial"], "default": "metric"},
     },
 }
 
-# 1. Extract balanced JSON (handles prose, markdown fences, and trailing commas)
-args = extract_first_json(raw_llm_output)
-
-# 2. Validate & optionally coerce stringified primitives ("3" -> 3, "true" -> True)
-result = validate_tool_args(args, schema, coerce=True)
-if not result.valid:
-    retry_prompt = format_repair_prompt("get_weather", result, schema)
-    print(retry_prompt)
-
-# 3. Gate execution with a runtime ToolPolicy
 policy = ToolPolicy(
     allowlist=["get_weather", "read_file"],
     allowed_roots=["/workspace/project"],
     max_calls=20,
 )
-decision = policy.evaluate("get_weather", result.data)
-assert decision.allowed
 
-# 4. Redact secrets before logging
+# Unified pipeline: extract -> apply defaults & coerce -> validate -> policy gate
+result = guard_tool_call("get_weather", raw_llm_output, schema, policy=policy)
+if not result.ok:
+    print(f"Blocked at stage={result.stage}")
+    if result.repair_prompt:
+        print(result.repair_prompt)  # feed directly back into LLM retry loop
+else:
+    print("Safe tool args:", result.data)  # {'city': 'Tlemcen', 'days': 3, 'include_hourly': True, 'units': 'metric'}
+
+# Redact secrets before logging
 safe_log = redact_secrets("Authorization: Bearer super_secret_token_value_123456")
 ```
+
+See [examples/mcp_agent_loop.py](examples/mcp_agent_loop.py) for a complete runnable retry loop.
 
 ---
 
@@ -101,8 +99,9 @@ cat agent.log | llm-tool-guard redact
 ```text
 src/llm_tool_guard/
 ├── extractor.py   # String-aware lexer for balanced JSON extraction & trailing-comma repair
-├── validator.py   # JSON Schema subset validator, safe primitive coercer & repair prompt builder
+├── validator.py   # JSON Schema validator (types, bounds, pattern, defaults), coercer & repair prompt
 ├── policy.py      # Runtime ToolPolicy gate (allow/deny, path containment, budgets) & secret redactor
+├── pipeline.py    # Unified guard_tool_call() entrypoint (extract -> validate -> policy)
 └── cli.py         # Zero-dependency argparse CLI (extract, validate, redact)
 ```
 

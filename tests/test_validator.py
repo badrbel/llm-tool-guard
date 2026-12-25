@@ -90,6 +90,33 @@ class TestValidator(unittest.TestCase):
         self.assertIn("$.city", prompt)
         self.assertIn("Required JSON Schema:", prompt)
 
+    def test_string_pattern_validation(self) -> None:
+        pat_schema = {
+            "type": "object",
+            "required": ["date"],
+            "properties": {"date": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}},
+        }
+        self.assertTrue(validate_tool_args({"date": "2026-12-25"}, pat_schema).valid)
+        bad = validate_tool_args({"date": "25/12/2026"}, pat_schema)
+        self.assertFalse(bad.valid)
+        self.assertEqual(bad.issues[0].path, "$.date")
+        self.assertIn("does not match pattern", bad.issues[0].message)
+
+    def test_apply_defaults_deep_copies_mutable_defaults(self) -> None:
+        def_schema = {
+            "type": "object",
+            "properties": {
+                "units": {"type": "string", "default": "metric"},
+                "tags": {"type": "array", "default": ["general"]},
+            },
+        }
+        r1 = validate_tool_args({}, def_schema, apply_defaults=True)
+        r2 = validate_tool_args({}, def_schema, apply_defaults=True)
+        self.assertTrue(r1.valid)
+        self.assertEqual(r1.data["units"], "metric")
+        r1.data["tags"].append("mutated")
+        self.assertEqual(r2.data["tags"], ["general"])
+
 
 if __name__ == "__main__":
     unittest.main()

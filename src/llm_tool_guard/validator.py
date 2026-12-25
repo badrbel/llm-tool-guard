@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -119,6 +120,7 @@ def _validate_node(
     coercions: list[str],
     *,
     coerce: bool,
+    apply_defaults: bool = False,
 ) -> Any:
     if not isinstance(schema, dict):
         return value
@@ -193,6 +195,27 @@ def _validate_node(
                     received=str(len(value)),
                 )
             )
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str):
+            try:
+                if re.search(pattern, value) is None:
+                    issues.append(
+                        ValidationIssue(
+                            path=path,
+                            message=f"String {value!r} does not match pattern {pattern!r}",
+                            expected=f"pattern {pattern!r}",
+                            received=repr(value),
+                        )
+                    )
+            except re.error as exc:
+                issues.append(
+                    ValidationIssue(
+                        path=path,
+                        message=f"Invalid schema regex pattern {pattern!r}: {exc}",
+                        expected="valid regex",
+                        received=repr(pattern),
+                    )
+                )
 
     # Numeric constraints
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -219,6 +242,12 @@ def _validate_node(
 
     # Object constraints
     if isinstance(value, dict):
+        properties = schema.get("properties") or {}
+        if apply_defaults:
+            for prop_key, prop_schema in properties.items():
+                if prop_key not in value and isinstance(prop_schema, dict) and "default" in prop_schema:
+                    value[prop_key] = copy.deepcopy(prop_schema["default"])
+
         required = schema.get("required") or []
         for req_key in required:
             if req_key not in value:
@@ -231,7 +260,6 @@ def _validate_node(
                     )
                 )
 
-        properties = schema.get("properties") or {}
         additional = schema.get("additionalProperties", True)
 
         for key in list(value.keys()):
@@ -244,6 +272,7 @@ def _validate_node(
                     issues,
                     coercions,
                     coerce=coerce,
+                    apply_defaults=apply_defaults,
                 )
             elif additional is False:
                 issues.append(
@@ -262,6 +291,7 @@ def _validate_node(
                     issues,
                     coercions,
                     coerce=coerce,
+                    apply_defaults=apply_defaults,
                 )
 
     # Array constraints
@@ -297,6 +327,7 @@ def _validate_node(
                     issues,
                     coercions,
                     coerce=coerce,
+                    apply_defaults=apply_defaults,
                 )
 
     return value
@@ -307,12 +338,21 @@ def validate_tool_args(
     schema: dict[str, Any],
     *,
     coerce: bool = False,
+    apply_defaults: bool = False,
 ) -> ValidationResult:
     """Validate LLM tool arguments against a JSON Schema subset without mutating input."""
     cloned = copy.deepcopy(args)
     issues: list[ValidationIssue] = []
     coercions: list[str] = []
-    validated = _validate_node(cloned, schema, "$", issues, coercions, coerce=coerce)
+    validated = _validate_node(
+        cloned,
+        schema,
+        "$",
+        issues,
+        coercions,
+        coerce=coerce,
+        apply_defaults=apply_defaults,
+    )
     return ValidationResult(
         valid=len(issues) == 0,
         data=validated,
