@@ -1,6 +1,12 @@
 """llm-tool-guard: Zero-dependency structured output extraction and runtime guardrails for LLM & MCP tool calls."""
 
 from .extractor import extract_first_json, extract_json_objects
+from .mcp import (
+    ToolGuardError,
+    guard_mcp_call,
+    guard_openai_tool_call,
+    guarded_tool,
+)
 from .pipeline import GuardResult, guard_tool_call
 from .policy import PolicyDecision, ToolPolicy, redact_secrets
 from .validator import (
@@ -10,7 +16,7 @@ from .validator import (
     validate_tool_args,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
@@ -25,4 +31,8 @@ __all__ = [
     "redact_secrets",
     "GuardResult",
     "guard_tool_call",
+    "ToolGuardError",
+    "guard_mcp_call",
+    "guard_openai_tool_call",
+    "guarded_tool",
 ]

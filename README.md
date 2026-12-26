@@ -79,6 +79,46 @@ See [examples/mcp_agent_loop.py](examples/mcp_agent_loop.py) for a complete runn
 
 ---
 
+## Decorator & MCP / OpenAI Adapters (`v0.3.0`)
+
+Wrap any sync or `async def` tool handler (including FastMCP tools) with `@guarded_tool`, or validate raw MCP JSON-RPC `tools/call` and OpenAI/Anthropic tool-call objects directly:
+
+```python
+from llm_tool_guard import ToolPolicy, guard_mcp_call, guard_openai_tool_call, guarded_tool
+
+READ_SCHEMA = {
+    "type": "object",
+    "required": ["path"],
+    "additionalProperties": False,
+    "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+    },
+}
+
+policy = ToolPolicy(allowlist=["read_file"], allowed_roots=["/workspace/project"])
+
+@guarded_tool(READ_SCHEMA, policy=policy, on_error="return_dict")
+async def read_file(path: str, limit: int = 50) -> dict:
+    return {"path": path, "limit": limit}
+
+# Direct MCP JSON-RPC tools/call guarding
+mcp_res = guard_mcp_call(
+    {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "README.md", "limit": "20"}}},
+    {"read_file": READ_SCHEMA},
+    policy=policy,
+)
+
+# Direct OpenAI / Anthropic tool-call guarding
+oai_res = guard_openai_tool_call(
+    {"function": {"name": "read_file", "arguments": '{"path": "README.md"}'}},
+    {"read_file": READ_SCHEMA},
+    policy=policy,
+)
+```
+
+---
+
 ## CLI Usage
 
 ```bash
@@ -102,6 +142,7 @@ src/llm_tool_guard/
 ├── validator.py   # JSON Schema validator (types, bounds, pattern, defaults), coercer & repair prompt
 ├── policy.py      # Runtime ToolPolicy gate (allow/deny, path containment, budgets) & secret redactor
 ├── pipeline.py    # Unified guard_tool_call() entrypoint (extract -> validate -> policy)
+├── mcp.py         # Sync/async @guarded_tool decorator + MCP JSON-RPC & OpenAI/Anthropic adapters
 └── cli.py         # Zero-dependency argparse CLI (extract, validate, redact)
 ```
 

@@ -2,6 +2,15 @@
 
 All notable changes to `llm-tool-guard` are documented in this file.
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Sync & Async `@guarded_tool` Decorator (`src/llm_tool_guard/mcp.py`):** Wraps synchronous and `async def` Python/FastMCP tool handlers with automatic schema validation, safe coercion, default injection, and `ToolPolicy` enforcement (`on_error="raise"` or `"return_dict"`).
+- **MCP JSON-RPC Adapter (`guard_mcp_call`):** Directly guards standard MCP `tools/call` payloads (`params.name` + `params.arguments`) against declared tool schemas and runtime policy.
+- **OpenAI / Anthropic Tool-Call Adapter (`guard_openai_tool_call`):** Directly guards `{"function": {"name", "arguments"}}` and `{"name", "input"}` tool calls, including prose-wrapped or stringified JSON arguments.
+- **`ToolGuardError` Exception:** Carries the full `GuardResult` for clean programmatic handling.
+- **Expanded Test Suite:** Added `tests/test_mcp.py` (12 unit tests covering sync/async decorators, MCP JSON-RPC, and OpenAI/Anthropic adapters).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
