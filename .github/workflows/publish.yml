@@ -1,8 +1,9 @@
 name: Publish to PyPI
 
+# Trigger manually once PyPI Trusted Publishing is configured on pypi.org
+# (add `release: types: [published]` when ready for automatic release publishing).
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
 
 jobs:
   pypi-publish:
