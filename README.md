@@ -115,6 +115,20 @@ oai_res = guard_openai_tool_call(
     {"read_file": READ_SCHEMA},
     policy=policy,
 )
+
+# Parallel multi-tool batch guarding + MCP error response helper
+from llm_tool_guard import guard_tool_calls, to_mcp_error_result
+
+batch_results = guard_tool_calls(
+    [
+        {"function": {"name": "read_file", "arguments": '{"path": "README.md"}'}},
+        {"name": "read_file", "input": {"path": "../etc/passwd"}},
+    ],
+    {"read_file": READ_SCHEMA},
+    policy=policy,
+)
+if not batch_results[1].ok:
+    mcp_error = to_mcp_error_result(batch_results[1])
 ```
 
 ---

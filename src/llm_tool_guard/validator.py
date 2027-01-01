@@ -112,6 +112,21 @@ def _try_coerce(value: Any, expected_types: list[str]) -> tuple[bool, Any, str |
     return False, value, None
 
 
+def _strict_json_equal(a: Any, b: Any) -> bool:
+    """JSON-aware equality where bool != int (e.g. True != 1) and int == float."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_strict_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_strict_json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
 def _validate_node(
     value: Any,
     schema: dict[str, Any],
@@ -124,6 +139,83 @@ def _validate_node(
 ) -> Any:
     if not isinstance(schema, dict):
         return value
+
+    # Combinators: anyOf / oneOf (common in Pydantic v2 & MCP schemas for nullable/union types)
+    any_of = schema.get("anyOf")
+    if isinstance(any_of, list) and any_of:
+        matched_val = None
+        matched_coercions: list[str] = []
+        found = False
+        passes = (False, True) if coerce else (False,)
+        for use_coerce in passes:
+            for sub in any_of:
+                sub_issues: list[ValidationIssue] = []
+                sub_coercions: list[str] = []
+                candidate = _validate_node(
+                    copy.deepcopy(value),
+                    sub,
+                    path,
+                    sub_issues,
+                    sub_coercions,
+                    coerce=use_coerce,
+                    apply_defaults=apply_defaults,
+                )
+                if not sub_issues:
+                    matched_val = candidate
+                    matched_coercions = sub_coercions
+                    found = True
+                    break
+            if found:
+                break
+        if found:
+            value = matched_val
+            coercions.extend(matched_coercions)
+        else:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message="Value did not match any schema in anyOf",
+                    expected="anyOf match",
+                    received=_json_type_name(value),
+                )
+            )
+            return value
+
+    one_of = schema.get("oneOf")
+    if isinstance(one_of, list) and one_of:
+        matches: list[tuple[Any, list[str]]] = []
+        passes = (False, True) if coerce else (False,)
+        for use_coerce in passes:
+            matches = []
+            for sub in one_of:
+                sub_issues = []
+                sub_coercions = []
+                candidate = _validate_node(
+                    copy.deepcopy(value),
+                    sub,
+                    path,
+                    sub_issues,
+                    sub_coercions,
+                    coerce=use_coerce,
+                    apply_defaults=apply_defaults,
+                )
+                if not sub_issues:
+                    matches.append((candidate, sub_coercions))
+            if matches:
+                break
+        if len(matches) == 1:
+            value, matched_coercions = matches[0]
+            coercions.extend(matched_coercions)
+        else:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value matched {len(matches)} schemas in oneOf (expected exactly 1)",
+                    expected="exactly 1 oneOf match",
+                    received=str(len(matches)),
+                )
+            )
+            return value
 
     # Type check (+ optional safe coercion)
     if "type" in schema:
@@ -148,21 +240,23 @@ def _validate_node(
                 )
                 return value
 
+    # Const check
+    if "const" in schema:
+        expected_const = schema["const"]
+        if not _strict_json_equal(value, expected_const):
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value!r} does not equal required const {expected_const!r}",
+                    expected=repr(expected_const),
+                    received=repr(value),
+                )
+            )
+
     # Enum check
     if "enum" in schema:
         allowed = schema["enum"]
-        # Strict match so True != 1 and False != 0
-        matched = any(
-            (type(value) is type(opt) and value == opt)
-            or (
-                isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and isinstance(opt, (int, float))
-                and not isinstance(opt, bool)
-                and value == opt
-            )
-            for opt in allowed
-        )
+        matched = any(_strict_json_equal(value, opt) for opt in allowed)
         if not matched:
             issues.append(
                 ValidationIssue(
@@ -221,7 +315,9 @@ def _validate_node(
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         minimum = schema.get("minimum")
         maximum = schema.get("maximum")
-        if isinstance(minimum, (int, float)) and value < minimum:
+        exc_min = schema.get("exclusiveMinimum")
+        exc_max = schema.get("exclusiveMaximum")
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
             issues.append(
                 ValidationIssue(
                     path=path,
@@ -230,12 +326,30 @@ def _validate_node(
                     received=str(value),
                 )
             )
-        if isinstance(maximum, (int, float)) and value > maximum:
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
             issues.append(
                 ValidationIssue(
                     path=path,
                     message=f"Value {value} exceeds maximum {maximum}",
                     expected=f"<= {maximum}",
+                    received=str(value),
+                )
+            )
+        if isinstance(exc_min, (int, float)) and not isinstance(exc_min, bool) and value <= exc_min:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value} must be strictly greater than exclusiveMinimum {exc_min}",
+                    expected=f"> {exc_min}",
+                    received=str(value),
+                )
+            )
+        if isinstance(exc_max, (int, float)) and not isinstance(exc_max, bool) and value >= exc_max:
+            issues.append(
+                ValidationIssue(
+                    path=path,
+                    message=f"Value {value} must be strictly less than exclusiveMaximum {exc_max}",
+                    expected=f"< {exc_max}",
                     received=str(value),
                 )
             )
@@ -329,6 +443,21 @@ def _validate_node(
                     coerce=coerce,
                     apply_defaults=apply_defaults,
                 )
+
+        if schema.get("uniqueItems") is True:
+            seen: list[Any] = []
+            for idx, item in enumerate(value):
+                if any(_strict_json_equal(item, prev) for prev in seen):
+                    issues.append(
+                        ValidationIssue(
+                            path=f"{path}[{idx}]",
+                            message=f"Duplicate array item {item!r} violates uniqueItems",
+                            expected="unique items",
+                            received=repr(item),
+                        )
+                    )
+                else:
+                    seen.append(item)
 
     return value
 

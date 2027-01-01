@@ -117,6 +117,85 @@ class TestValidator(unittest.TestCase):
         r1.data["tags"].append("mutated")
         self.assertEqual(r2.data["tags"], ["general"])
 
+    def test_anyof_nullable_and_exact_match_preferred(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "cursor": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "value": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+            },
+        }
+        r_null = validate_tool_args({"cursor": None, "value": "42"}, schema, coerce=True)
+        self.assertTrue(r_null.valid)
+        self.assertIsNone(r_null.data["cursor"])
+        # Exact string match must win over coercing "42" -> 42
+        self.assertEqual(r_null.data["value"], "42")
+        self.assertEqual(r_null.coercions, [])
+
+        r_bad = validate_tool_args({"cursor": 123}, schema, coerce=False)
+        self.assertFalse(r_bad.valid)
+        self.assertIn("anyOf", r_bad.issues[0].message)
+
+    def test_anyof_coercion_fallback(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "limit": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+            },
+        }
+        res = validate_tool_args({"limit": "15"}, schema, coerce=True)
+        self.assertTrue(res.valid)
+        self.assertEqual(res.data["limit"], 15)
+        self.assertTrue(res.coercions)
+
+    def test_oneof_single_zero_and_ambiguous_matches(self) -> None:
+        schema = {
+            "oneOf": [
+                {"type": "integer", "minimum": 0, "maximum": 10},
+                {"type": "integer", "minimum": 5, "maximum": 20},
+            ]
+        }
+        ok = validate_tool_args(3, schema)
+        self.assertTrue(ok.valid)
+
+        ambiguous = validate_tool_args(7, schema)
+        self.assertFalse(ambiguous.valid)
+        self.assertIn("matched 2 schemas in oneOf", ambiguous.issues[0].message)
+
+        none_match = validate_tool_args(99, schema)
+        self.assertFalse(none_match.valid)
+        self.assertIn("matched 0 schemas in oneOf", none_match.issues[0].message)
+
+    def test_const_strict_bool_vs_int(self) -> None:
+        schema = {"type": "object", "properties": {"version": {"const": 1}}}
+        self.assertTrue(validate_tool_args({"version": 1}, schema).valid)
+        self.assertFalse(validate_tool_args({"version": True}, schema).valid)
+        self.assertFalse(validate_tool_args({"version": 2}, schema).valid)
+
+    def test_exclusive_numeric_bounds(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "temp": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 2},
+            },
+        }
+        self.assertTrue(validate_tool_args({"temp": 0.5}, schema).valid)
+        self.assertFalse(validate_tool_args({"temp": 0}, schema).valid)
+        self.assertFalse(validate_tool_args({"temp": 2}, schema).valid)
+
+    def test_unique_items_rejects_duplicates_and_distinguishes_bool_int(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "uniqueItems": True},
+            },
+        }
+        self.assertTrue(validate_tool_args({"ids": [1, True, "1"]}, schema).valid)
+        dup = validate_tool_args({"ids": ["a", "b", "a"]}, schema)
+        self.assertFalse(dup.valid)
+        self.assertEqual(dup.issues[0].path, "$.ids[2]")
+        self.assertIn("uniqueItems", dup.issues[0].message)
+
 
 if __name__ == "__main__":
     unittest.main()

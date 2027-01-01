@@ -9,7 +9,9 @@ from llm_tool_guard import (
     ToolPolicy,
     guard_mcp_call,
     guard_openai_tool_call,
+    guard_tool_calls,
     guarded_tool,
+    to_mcp_error_result,
 )
 
 
@@ -134,6 +136,50 @@ class TestMCPAndAdapters(unittest.TestCase):
         missing = guard_openai_tool_call({"function": {"arguments": "{}"}}, self.schemas)
         self.assertFalse(missing.ok)
         self.assertEqual(missing.stage, "extract")
+
+    def test_guard_tool_calls_mixed_batch_and_shared_budget(self) -> None:
+        policy = ToolPolicy(max_calls=2)
+        batch = [
+            {"function": {"name": "read_file", "arguments": '{"path": "a.py", "limit": "5"}'}},
+            {"id": "toolu_2", "name": "read_file", "input": {"path": "b.py"}},
+            {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "c.py"}}},
+        ]
+        results = guard_tool_calls(batch, self.schemas, policy=policy)
+        self.assertEqual(len(results), 3)
+        self.assertTrue(results[0].ok)
+        self.assertEqual(results[0].data, {"path": "a.py", "limit": 5})
+        self.assertTrue(results[1].ok)
+        self.assertEqual(results[1].data, {"path": "b.py", "limit": 20})
+        # Third call exceeds shared per-tool budget of 2
+        self.assertFalse(results[2].ok)
+        self.assertEqual(results[2].stage, "policy")
+
+    def test_guard_tool_calls_stop_on_error(self) -> None:
+        batch = [
+            {"function": {"name": "read_file", "arguments": '{"path": ""}'}},
+            {"function": {"name": "read_file", "arguments": '{"path": "ok.py"}'}},
+        ]
+        results = guard_tool_calls(batch, self.schemas, stop_on_error=True)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].ok)
+        self.assertEqual(results[0].stage, "validate")
+
+    def test_to_mcp_error_result_and_ok_rejected(self) -> None:
+        bad = guard_mcp_call(
+            {"params": {"name": "read_file", "arguments": {"path": ""}}},
+            self.schemas,
+        )
+        payload = to_mcp_error_result(bad)
+        self.assertTrue(payload["isError"])
+        self.assertEqual(payload["content"][0]["type"], "text")
+        self.assertIn("read_file", payload["content"][0]["text"])
+
+        good = guard_mcp_call(
+            {"params": {"name": "read_file", "arguments": {"path": "ok.py"}}},
+            self.schemas,
+        )
+        with self.assertRaises(ValueError):
+            to_mcp_error_result(good)
 
 
 if __name__ == "__main__":

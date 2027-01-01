@@ -2,6 +2,15 @@
 
 All notable changes to `llm-tool-guard` are documented in this file.
 
+## [0.4.0] - 2027-01-01
+
+### Added
+- **JSON Schema Combinators & Draft 2020-12 Constraints (`src/llm_tool_guard/validator.py`):** Added `anyOf` and `oneOf` (with exact-match preference before optional safe coercion — ideal for Pydantic v2 / MCP nullable schemas), strict `const`, `exclusiveMinimum`, `exclusiveMaximum`, and `uniqueItems` with JSON type-aware equality (`True != 1`).
+- **Batch Parallel Tool-Call Guard (`guard_tool_calls`):** Guards sequences of mixed OpenAI Chat, OpenAI Responses, Anthropic `tool_use`, and MCP JSON-RPC `tools/call` payloads in order while sharing a single `ToolPolicy` budget, with optional `stop_on_error=True`.
+- **MCP Error Formatter (`to_mcp_error_result`):** Converts any failed `GuardResult` directly into a spec-compliant MCP `tools/call` error reply (`{"isError": True, "content": [{"type": "text", "text": ...}]}`).
+- **PyPI Trusted Publishing Workflow (`.github/workflows/publish.yml`):** Automated `sdist` + `wheel` build and OIDC PyPI publishing on GitHub Releases.
+- **Expanded Test Suite:** Added 9 new unit tests in `tests/test_validator.py` and `tests/test_mcp.py` (55 total tests).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

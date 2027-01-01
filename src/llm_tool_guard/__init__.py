@@ -5,7 +5,9 @@ from .mcp import (
     ToolGuardError,
     guard_mcp_call,
     guard_openai_tool_call,
+    guard_tool_calls,
     guarded_tool,
+    to_mcp_error_result,
 )
 from .pipeline import GuardResult, guard_tool_call
 from .policy import PolicyDecision, ToolPolicy, redact_secrets
@@ -16,7 +18,7 @@ from .validator import (
     validate_tool_args,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",
@@ -34,5 +36,7 @@ __all__ = [
     "ToolGuardError",
     "guard_mcp_call",
     "guard_openai_tool_call",
+    "guard_tool_calls",
     "guarded_tool",
+    "to_mcp_error_result",
 ]

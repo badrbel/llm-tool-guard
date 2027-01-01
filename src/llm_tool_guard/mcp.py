@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .pipeline import GuardResult, guard_tool_call
@@ -218,3 +218,64 @@ def guarded_tool(
         return sync_wrapper
 
     return decorator
+
+
+def guard_tool_calls(
+    tool_calls: Iterable[Mapping[str, Any]],
+    schemas: Mapping[str, dict[str, Any]],
+    *,
+    policy: ToolPolicy | None = None,
+    coerce: bool = True,
+    apply_defaults: bool = True,
+    stop_on_error: bool = False,
+    consume_budget: bool = True,
+) -> list[GuardResult]:
+    """Guard a batch of parallel tool calls (OpenAI, Anthropic, or MCP JSON-RPC) in order.
+
+    All calls share the same `policy` budget. When `stop_on_error=True`, processing
+    stops immediately after the first failed call.
+    """
+    results: list[GuardResult] = []
+    for call in tool_calls:
+        if (
+            isinstance(call, Mapping)
+            and isinstance(call.get("params"), Mapping)
+            and "function" not in call
+        ):
+            res = guard_mcp_call(
+                call,
+                schemas,
+                policy=policy,
+                coerce=coerce,
+                apply_defaults=apply_defaults,
+                consume_budget=consume_budget,
+            )
+        else:
+            res = guard_openai_tool_call(
+                call,
+                schemas,
+                policy=policy,
+                coerce=coerce,
+                apply_defaults=apply_defaults,
+                consume_budget=consume_budget,
+            )
+        results.append(res)
+        if stop_on_error and not res.ok:
+            break
+    return results
+
+
+def to_mcp_error_result(result: GuardResult) -> dict[str, Any]:
+    """Convert a failed GuardResult into a spec-compliant MCP `tools/call` error payload."""
+    if result.ok:
+        raise ValueError("to_mcp_error_result requires a failed GuardResult (ok=False)")
+    text = result.repair_prompt.strip() if result.repair_prompt else _failure_reason(result)
+    return {
+        "isError": True,
+        "content": [
+            {
+                "type": "text",
+                "text": text,
+            }
+        ],
+    }
