@@ -1,6 +1,7 @@
 # llm-tool-guard
 
 [![CI](https://github.com/badrbel/llm-tool-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/badrbel/llm-tool-guard/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/llm-tool-guard?style=flat-square&color=026FC5)](https://pypi.org/project/llm-tool-guard/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-03589F?style=flat-square)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero_(stdlib_only)-0F766E?style=flat-square)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-026FC5?style=flat-square)](LICENSE)
@@ -21,6 +22,14 @@ Production AI agents and Model Context Protocol (MCP) tool pipelines routinely h
 4. **Credential leakage in logs & telemetry:** API keys, GitHub PATs, Bearer headers, and JWTs leak into trace logs unless redacted systematically.
 
 `llm-tool-guard` solves all four in a single, auditable, stdlib-only package.
+
+---
+
+## Installation
+
+```bash
+pip install llm-tool-guard
+```
 
 ---
 
